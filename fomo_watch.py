@@ -139,7 +139,18 @@ def _fmt_count(v):
         return "غير متوفر"
 
 
-def build_alert(handles, sample, current, info=None):
+LIBYA_TZ = timezone(timedelta(hours=2))
+
+
+def _fmt_time(ts):
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        return dt.astimezone(LIBYA_TZ).strftime("%H:%M")
+    except Exception:
+        return "-"
+
+
+def build_alert(handles, sample, current, info=None, events=None):
     info = info or {}
     key_addr = sample.get("address") or "-"
     sym = str(sample.get("symbol") or key_addr)
@@ -153,13 +164,37 @@ def build_alert(handles, sample, current, info=None):
         f"💰 القيمة السوقية: {_fmt_money(info.get('market_cap'))}",
         f"📊 الفوليوم (24س): {_fmt_money(info.get('volume_24h'))}",
         f"👥 الهولدرز: {_fmt_count(info.get('holders'))}",
-        f"المحافظ ({len(handles)}): " + ", ".join("@" + html.escape(h) for h in handles),
+        f"المحافظ ({len(handles)}):",
     ]
+    if events:
+        per = {}
+        for ev in events:
+            h = (ev.get("handle") or "").strip()
+            if not h:
+                continue
+            d = per.setdefault(h, {"usd": 0.0, "has_usd": False, "ts": ev.get("ts"), "count": 0})
+            d["count"] += 1
+            try:
+                if ev.get("usd") is not None:
+                    d["usd"] += float(ev["usd"])
+                    d["has_usd"] = True
+            except (TypeError, ValueError):
+                pass
+            if ev.get("ts"):
+                d["ts"] = ev["ts"]
+        for h in sorted(per):
+            d = per[h]
+            amt = _fmt_money(d["usd"]) if d["has_usd"] else "غير متوفر"
+            cnt = f" ×{d['count']}" if d["count"] > 1 else ""
+            lines.append(f"• @{html.escape(h)} — {amt}{cnt} — {_fmt_time(d.get('ts'))} (ليبيا)")
+    else:
+        lines.append("• " + ", ".join("@" + html.escape(h) for h in handles))
     if links:
         lines.append("روابط: " + " · ".join(
             f'<a href="{html.escape(u, quote=True)}">{lbl}</a>' for lbl, u in links))
     lines.append(f"النافذة: آخر {WINDOW_MINUTES} دقيقة")
-    lines.append(f"UTC: {current.strftime('%Y-%m-%d %H:%M')}")
+    local_now = current.astimezone(LIBYA_TZ)
+    lines.append(f"وقت التنبيه: {local_now.strftime('%d/%m %H:%M')} (ليبيا) · {current.strftime('%H:%M')} UTC")
     rows = []
     if key_addr and key_addr != "-":
         rows.append([{"text": "📋 نسخ عنوان العقد", "copy_text": {"text": str(key_addr)}}])
@@ -292,9 +327,16 @@ def main():
         sym = (a.get("token") or a.get("symbol") or "").strip().upper()
         chain = str(a.get("chain") or a.get("chainId") or "?").strip().lower()
         key = f"{chain}:{addr.lower()}" if addr else f"sym:{sym}"
+        usd = a.get("tradeUsd")
+        if usd is None:
+            usd = a.get("usdValue")
+        try:
+            usd = float(usd) if usd is not None else None
+        except (TypeError, ValueError):
+            usd = None
         recent.setdefault(key, []).append({
             "ts": ts.isoformat(), "handle": handle, "symbol": sym,
-            "address": addr or "-", "chain": chain,
+            "address": addr or "-", "chain": chain, "usd": usd,
         })
         added += 1
 
@@ -336,7 +378,7 @@ def main():
         alerted.add(fp)
         sample = in_win[-1]
         info = fetch_token_info(sample["chain"], sample["address"])
-        msg, markup = build_alert(handles, sample, current, info)
+        msg, markup = build_alert(handles, sample, current, info, in_win)
         print(msg)
         tg_send(msg, markup)
 
