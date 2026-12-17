@@ -1,0 +1,26 @@
+name: Resolve GMGN wallets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve addresses to FOMO handles
+        env:
+          FOMO_API_KEY: ${{ secrets.FOMO_API_KEY }}
+        run: python3 resolve_gmgn.py
+      - name: Commit the resolved list
+        run: |
+          git config user.name "fomo-watch"
+          git config user.email "fomo-watch@users.noreply.github.com"
+          git add gmgn_fomo_handles.csv
+          if ! git diff --cached --quiet; then
+            git commit -m "Resolve GMGN wallets to FOMO handles [skip ci]"
+            git push
+          fi

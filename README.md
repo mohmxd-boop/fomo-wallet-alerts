@@ -1,6 +1,8 @@
 # مراقب محافظ FOMO على GitHub Actions (مجاني)
 
-يراقب قائمة أفضل 100 متداول (الملف `fomo_top100_wallets.csv`) ويرسل رسالة تلجرام عندما تشتري **محفظتان أو أكثر نفس العملة** خلال 30 دقيقة (شراء فقط).
+يراقب قائمة أفضل 100 متداول (الملف `fomo_top100_wallets.csv`) **بالإضافة إلى أفضل محافظ GMGN** (الملفات `gmgn_smart_wallets.csv` و`gmgn_fomo_handles.csv`) ويرسل رسالة تلجرام عندما تشتري **محفظتان أو أكثر نفس العملة** خلال 30 دقيقة (شراء فقط).
+
+محافظ GMGN تُضاف بتحويل عناوينها مرة واحدة إلى معرّفات FOMO عبر (`/v2/wallets/owner`)؛ واجهة GMGN نفسها محمية بـ Cloudflare لذلك لا تُقرأ مباشرة من سير العمل. محافظ GMGN التي تظهر في التنبيه تُوسَم بـ 🧠GMGN، ويُضاف زر «🧠 GMGN أفضل المحافظ». لتحديث القائمة: شغّل سير العمل **Resolve GMGN wallets** يدويًا (يستهلك رصيدًا: ~250 لكل محفظة غير موجودة و~2,500 للموجودة).
 
 ## الخطوات (مرة واحدة)
 
@@ -12,8 +14,9 @@
 2. في صفحة المستودع: **Add file → Upload files**، واسحب **كل محتويات هذا المجلد**:
    - `fomo_watch.py`
    - `fomo_top100_wallets.csv`
+   - `gmgn_smart_wallets.csv` و`gmgn_fomo_handles.csv`
    - `state.json`
-   - مجلد `.github` (معه ملف `workflows/watch.yml`)
+   - مجلد `.github` (مع ملفَي `workflows/watch.yml` و`workflows/resolve-gmgn.yml`)
    ثم **Commit changes**.
    > إن لم يظهر مجلد `.github` عند السحب، أنشئ الملف يدويًا: Add file → Create new file واكتب المسار `.github/workflows/watch.yml` والصق محتواه.
 

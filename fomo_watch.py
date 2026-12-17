@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(BASE, "state.json")
 WALLETS_CSV = os.path.join(BASE, "fomo_top100_wallets.csv")
+GMGN_CSV = os.path.join(BASE, "gmgn_fomo_handles.csv")
 
 API = "https://api.fomoapi.io"
 FOMO_KEY = os.environ.get("FOMO_API_KEY", "").strip()
@@ -150,8 +151,9 @@ def _fmt_time(ts):
         return "-"
 
 
-def build_alert(handles, sample, current, info=None, events=None):
+def build_alert(handles, sample, current, info=None, events=None, gmgn_handles=None):
     info = info or {}
+    gmgn_handles = gmgn_handles or set()
     key_addr = sample.get("address") or "-"
     sym = str(sample.get("symbol") or key_addr)
     chain = str(sample.get("chain") or "?")
@@ -186,7 +188,8 @@ def build_alert(handles, sample, current, info=None, events=None):
             d = per[h]
             amt = _fmt_money(d["usd"]) if d["has_usd"] else "غير متوفر"
             cnt = f" ×{d['count']}" if d["count"] > 1 else ""
-            lines.append(f"• @{html.escape(h)} — {amt}{cnt} — {_fmt_time(d.get('ts'))} (ليبيا)")
+            badge = " 🧠GMGN" if h in gmgn_handles else ""
+            lines.append(f"• @{html.escape(h)}{badge} — {amt}{cnt} — {_fmt_time(d.get('ts'))} (ليبيا)")
     else:
         lines.append("• " + ", ".join("@" + html.escape(h) for h in handles))
     if links:
@@ -200,6 +203,9 @@ def build_alert(handles, sample, current, info=None, events=None):
         rows.append([{"text": "📋 نسخ عنوان العقد", "copy_text": {"text": str(key_addr)}}])
     if links:
         rows.append([{"text": lbl, "url": u} for lbl, u in links])
+    g = GMGN_CHAINS.get(norm_chain(chain), "sol")
+    rows.append([{"text": "🧠 GMGN أفضل المحافظ",
+                  "url": f"https://gmgn.ai/rank?chain={g}"}])
     return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
 
 
@@ -230,7 +236,20 @@ def load_watched():
             h = (row.get("handle") or "").strip().lower()
             if h:
                 out.add(h)
-    return out
+    gmgn_handles, gmgn_ids = set(), set()
+    if os.path.exists(GMGN_CSV):
+        with open(GMGN_CSV, newline="", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                if (row.get("found") or "").strip().lower() != "true":
+                    continue
+                h = (row.get("handle") or "").strip().lower()
+                uid = (row.get("userId") or "").strip()
+                if h:
+                    out.add(h)
+                    gmgn_handles.add(h)
+                if uid:
+                    gmgn_ids.add(uid)
+    return out, gmgn_handles, gmgn_ids
 
 
 def fetch(st):
@@ -286,7 +305,7 @@ def main():
         if not val:
             raise SystemExit(f"Missing GitHub secret: {name}")
 
-    watched = load_watched()
+    watched, gmgn_handles, gmgn_ids = load_watched()
     st = load_state()
     data, remaining = fetch(st)
     if data is None:
@@ -304,7 +323,8 @@ def main():
         if (a.get("type") or "").lower() != "buy":
             continue
         handle = (a.get("trader") or a.get("handle") or "").strip().lower()
-        if handle not in watched:
+        uid = str(a.get("userId") or "").strip()
+        if handle not in watched and uid not in gmgn_ids:
             continue
         eid = str(a.get("eventId") or a.get("id") or "")
         if eid and eid in seen:
@@ -378,7 +398,7 @@ def main():
         alerted.add(fp)
         sample = in_win[-1]
         info = fetch_token_info(sample["chain"], sample["address"])
-        msg, markup = build_alert(handles, sample, current, info, in_win)
+        msg, markup = build_alert(handles, sample, current, info, in_win, gmgn_handles)
         print(msg)
         tg_send(msg, markup)
 
