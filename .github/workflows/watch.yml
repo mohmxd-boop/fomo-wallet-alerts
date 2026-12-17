@@ -1,0 +1,44 @@
+name: FOMO wallet watcher
+
+on:
+  schedule:
+    # every 30 minutes (UTC). GitHub may delay runs slightly at peak times.
+    - cron: '0,30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fomo-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run watcher
+        env:
+          FOMO_API_KEY: ${{ secrets.FOMO_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MIN_WALLETS: '2'
+          WINDOW_MINUTES: '30'
+        run: python3 fomo_watch.py
+
+      - name: Save checkpoint
+        run: |
+          git config user.name "fomo-watcher"
+          git config user.email "fomo-watcher@users.noreply.github.com"
+          git add state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "checkpoint [skip ci]"
+            git push
+          fi
