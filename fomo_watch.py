@@ -5,7 +5,7 @@ Detects when >=2 of the watched wallets BUY the same token within WINDOW_MINUTES
 and sends a Telegram message. Keeps its checkpoint in state.json (committed back
 to the repo by the workflow). No third-party packages needed.
 """
-import os, json, csv, urllib.request, urllib.parse, urllib.error
+import os, json, csv, html, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +20,77 @@ TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 MIN_WALLETS = int(os.environ.get("MIN_WALLETS", "2"))
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "30"))
 SEED_MINUTES = int(os.environ.get("SEED_MINUTES", "180"))
+
+CHAIN_ALIASES = {
+    "sol": "solana", "eth": "ethereum", "bsc": "bnb", "binance": "bnb",
+    "hype": "hyperliquid", "hyperevm": "hyperliquid", "arb": "arbitrum",
+    "avax": "avalanche", "robin": "robinhood",
+}
+FOMO_CHAINS = {
+    "solana": "solana", "base": "base", "bnb": "bnb", "ethereum": "ethereum",
+    "monad": "monad", "hyperliquid": "hyperliquid", "robinhood": "robinhood",
+    "arc": "arc", "elysium": "elysium",
+}
+GMGN_CHAINS = {
+    "solana": "sol", "ethereum": "eth", "base": "base", "bnb": "bsc",
+    "arbitrum": "arb", "polygon": "polygon", "avalanche": "avax",
+    "monad": "monad", "hyperliquid": "hyperevm",
+}
+AXIOM_CHAINS = {
+    "solana": "sol", "ethereum": "eth", "base": "base", "bnb": "bnb",
+    "hyperliquid": "hype", "robinhood": "robinhood", "elysium": "ely",
+    "arc": "arc", "ink": "ink",
+}
+
+
+def norm_chain(chain):
+    c = (chain or "").strip().lower()
+    return CHAIN_ALIASES.get(c, c)
+
+
+def token_links(chain, address):
+    """Return [(label, url)] for GMGN, FOMO and Axiom token pages."""
+    c = norm_chain(chain)
+    addr = (address or "").strip()
+    if not addr or addr == "-":
+        return []
+    out = []
+    g = GMGN_CHAINS.get(c, c)
+    if g:
+        out.append(("GMGN", f"https://gmgn.ai/{g}/token/{addr}"))
+    f = FOMO_CHAINS.get(c, c)
+    if f:
+        out.append(("FOMO", f"https://fomo.family/tokens/{f}/{addr}"))
+    a = AXIOM_CHAINS.get(c)
+    if a:
+        suffix = "" if a == "sol" else f"?chain={a}"
+        out.append(("Axiom", f"https://axiom.trade/meme/{addr}{suffix}"))
+    return out
+
+
+def build_alert(handles, sample, current):
+    key_addr = sample.get("address") or "-"
+    sym = str(sample.get("symbol") or key_addr)
+    chain = str(sample.get("chain") or "?")
+    links = token_links(chain, key_addr)
+    lines = [
+        "🚨 <b>تنبيه شراء FOMO</b>",
+        f"العملة: <b>{html.escape(sym)}</b>",
+        f"الشبكة: {html.escape(chain)}",
+        f"العنوان: <code>{html.escape(str(key_addr))}</code>",
+        f"المحافظ ({len(handles)}): " + ", ".join("@" + html.escape(h) for h in handles),
+    ]
+    if links:
+        lines.append("روابط: " + " · ".join(
+            f'<a href="{html.escape(u, quote=True)}">{lbl}</a>' for lbl, u in links))
+    lines.append(f"النافذة: آخر {WINDOW_MINUTES} دقيقة")
+    lines.append(f"UTC: {current.strftime('%Y-%m-%d %H:%M')}")
+    rows = []
+    if key_addr and key_addr != "-":
+        rows.append([{"text": "📋 نسخ عنوان العقد", "copy_text": {"text": str(key_addr)}}])
+    if links:
+        rows.append([{"text": lbl, "url": u} for lbl, u in links])
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
 
 
 def now():
@@ -76,17 +147,28 @@ def fetch(st):
 DRY_RUN = os.environ.get("DRY_RUN", "0").strip() == "1"
 
 
-def tg_send(text):
+def tg_send(text, reply_markup=None):
     if DRY_RUN:
         print("[DRY_RUN] would send:", text)
+        if reply_markup:
+            print("[DRY_RUN] buttons:", json.dumps(reply_markup, ensure_ascii=False))
         return True
-    body = json.dumps({"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}).encode("utf-8")
+    payload = {
+        "chat_id": TG_CHAT, "text": text, "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
         data=body, headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=25) as r:
-        return json.load(r).get("ok")
+        res = json.load(r)
+        if not res.get("ok"):
+            print("Telegram send failed:", res)
+        return res.get("ok")
 
 
 def main():
@@ -131,10 +213,10 @@ def main():
         else:
             ts = current
 
-        addr = (a.get("tokenAddress") or a.get("address") or "").strip().lower()
+        addr = (a.get("tokenAddress") or a.get("address") or "").strip()
         sym = (a.get("token") or a.get("symbol") or "").strip().upper()
-        chain = str(a.get("chain") or a.get("chainId") or "?")
-        key = f"{chain}:{addr}" if addr else f"sym:{sym}"
+        chain = str(a.get("chain") or a.get("chainId") or "?").strip().lower()
+        key = f"{chain}:{addr.lower()}" if addr else f"sym:{sym}"
         recent.setdefault(key, []).append({
             "ts": ts.isoformat(), "handle": handle, "symbol": sym,
             "address": addr or "-", "chain": chain,
@@ -178,17 +260,9 @@ def main():
             continue
         alerted.add(fp)
         sample = in_win[-1]
-        msg = (
-            "🚨 FOMO BUY ALERT\n"
-            f"Token: {sample['symbol'] or key}\n"
-            f"Chain: {sample['chain']}\n"
-            f"Contract: {sample['address']}\n"
-            f"Wallets ({len(handles)}): " + ", ".join("@" + h for h in handles) + "\n"
-            f"Window: last {WINDOW_MINUTES} min\n"
-            f"UTC: {current.strftime('%Y-%m-%d %H:%M')}"
-        )
+        msg, markup = build_alert(handles, sample, current)
         print(msg)
-        tg_send(msg)
+        tg_send(msg, markup)
 
     st["cursor"] = data.get("nextCursor") or st.get("cursor")
     st["recent"] = recent
