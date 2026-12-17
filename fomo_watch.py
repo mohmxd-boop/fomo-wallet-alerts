@@ -41,6 +41,10 @@ AXIOM_CHAINS = {
     "hyperliquid": "hype", "robinhood": "robinhood", "elysium": "ely",
     "arc": "arc", "ink": "ink",
 }
+DEX_CHAINS = {
+    "solana": "solana", "ethereum": "ethereum", "base": "base", "bnb": "bsc",
+    "arbitrum": "arbitrum", "polygon": "polygon", "avalanche": "avalanche",
+}
 
 
 def norm_chain(chain):
@@ -68,7 +72,75 @@ def token_links(chain, address):
     return out
 
 
-def build_alert(handles, sample, current):
+def _http_json(url, headers=None, timeout=25):
+    try:
+        req = urllib.request.Request(url, headers=headers or {"User-Agent": "fomo-watch/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "ignore")), r.headers.get("x-credits-remaining")
+    except urllib.error.HTTPError as e:
+        print(f"info fetch HTTP {e.code}: {url.split('?')[0]}")
+    except Exception as e:
+        print(f"info fetch failed ({url.split('?')[0]}): {e}")
+    return None, None
+
+
+def fetch_token_info(chain, address):
+    """Market cap + 24h volume (DexScreener) and holders (FOMO stats, 250 credits)."""
+    info = {"holders": None, "market_cap": None, "volume_24h": None, "price_usd": None, "fomo_vol24": None}
+    if not address or address == "-":
+        return info
+    # FOMO token stats -> holders (and 24h flow volume as fallback)
+    data, _ = _http_json(
+        f"{API}/v2/token/{urllib.parse.quote(address)}/stats",
+        {"authorization": f"Bearer {FOMO_KEY}", "User-Agent": "fomo-watch/1.0"},
+    )
+    if isinstance(data, dict):
+        if data.get("holders") is not None:
+            info["holders"] = data.get("holders")
+        w24 = (data.get("windows") or {}).get("24h") or {}
+        b, s = w24.get("buyVolumeUsd"), w24.get("sellVolumeUsd")
+        if b is not None or s is not None:
+            info["fomo_vol24"] = (b or 0) + (s or 0)
+    # DexScreener -> market cap + 24h volume (free, no key)
+    data, _ = _http_json(
+        f"https://api.dexscreener.com/latest/dex/tokens/{urllib.parse.quote(address)}"
+    )
+    pairs = (data or {}).get("pairs") or []
+    if pairs:
+        c = DEX_CHAINS.get(norm_chain(chain), norm_chain(chain))
+        cands = [p for p in pairs if (p.get("chainId") or "").lower() == c] or pairs
+        p = max(cands, key=lambda x: ((x.get("liquidity") or {}).get("usd") or 0))
+        info["market_cap"] = p.get("marketCap") or p.get("fdv")
+        info["volume_24h"] = (p.get("volume") or {}).get("h24")
+        info["price_usd"] = p.get("priceUsd")
+    if info["volume_24h"] is None:
+        info["volume_24h"] = info.get("fomo_vol24")
+    return info
+
+
+def _fmt_money(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return "غير متوفر"
+    if v >= 1e9:
+        return f"${v / 1e9:.2f}B"
+    if v >= 1e6:
+        return f"${v / 1e6:.2f}M"
+    if v >= 1e3:
+        return f"${v / 1e3:.1f}K"
+    return f"${v:,.2f}" if v < 10 else f"${v:,.0f}"
+
+
+def _fmt_count(v):
+    try:
+        return f"{int(v):,}"
+    except (TypeError, ValueError):
+        return "غير متوفر"
+
+
+def build_alert(handles, sample, current, info=None):
+    info = info or {}
     key_addr = sample.get("address") or "-"
     sym = str(sample.get("symbol") or key_addr)
     chain = str(sample.get("chain") or "?")
@@ -78,6 +150,9 @@ def build_alert(handles, sample, current):
         f"العملة: <b>{html.escape(sym)}</b>",
         f"الشبكة: {html.escape(chain)}",
         f"العنوان: <code>{html.escape(str(key_addr))}</code>",
+        f"💰 القيمة السوقية: {_fmt_money(info.get('market_cap'))}",
+        f"📊 الفوليوم (24س): {_fmt_money(info.get('volume_24h'))}",
+        f"👥 الهولدرز: {_fmt_count(info.get('holders'))}",
         f"المحافظ ({len(handles)}): " + ", ".join("@" + html.escape(h) for h in handles),
     ]
     if links:
@@ -260,7 +335,8 @@ def main():
             continue
         alerted.add(fp)
         sample = in_win[-1]
-        msg, markup = build_alert(handles, sample, current)
+        info = fetch_token_info(sample["chain"], sample["address"])
+        msg, markup = build_alert(handles, sample, current, info)
         print(msg)
         tg_send(msg, markup)
 
